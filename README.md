@@ -9,6 +9,29 @@ Stand: Mai 2026 · macOS 26.x (Tahoe / Crystal) · iOS 18+ / iOS 26+
 
 ---
 
+## ⚠️ Status macOS 26.3 — Bypass teilweise eingeschränkt (verifiziert 2026-05-10)
+
+Apple hat zwischen macOS 26.1 und 26.3 eine **prozess-basierte Sandbox/MAC-Policy** eingeführt:
+
+- `/private/var/db/os_eligibility/eligibility.plist` darf nur noch von `/usr/libexec/eligibilityd` geschrieben werden
+- Andere Root-Prozesse bekommen **`Operation not permitted` (EPERM)** — auch wenn SIP-Status normal "enabled" zeigt und keine `chflags`/`xattr` gesetzt sind
+- **Das bedeutet: der LaunchDaemon-Loop (Schritt 6) funktioniert auf macOS 26.3 NICHT mehr.** Daemon läuft, schreibt aber nichts (Log voller EPERM-Errors)
+
+**Was noch funktioniert:** Eine **interaktive `sudo`-Session aus dem Terminal** hat anscheinend noch genug Sandbox-Kontext, um zu schreiben. iPhone Mirroring cached den Eligibility-Check beim App-Start. Workaround:
+
+1. Terminal öffnen
+2. `sudo python3 .../enable.py` ausführen (siehe Schritt 4)
+3. **Direkt** danach iPhone-Mirroring-App öffnen (`open -a "iPhone Mirroring"`)
+4. **Sofort** auf *Verbinden* klicken — innerhalb weniger Sekunden, bevor `eligibilityd` zurücksetzt
+
+Praktisches Wrapper-Skript dafür: [`scripts/quick-enable.sh`](#quick-enable-wrapper-für-macos-263).
+
+Auf **macOS 26.1 oder älter / Sequoia 15.x** funktioniert die komplette Anleitung inkl. Loop-Daemon noch normal.
+
+Updates dazu: [Pauli1Go/iphone-mirroring-eu-enabler/issues](https://github.com/Pauli1Go/iphone-mirroring-eu-enabler/issues).
+
+---
+
 ## Disclaimer
 
 - Verstößt gegen Apples Nutzungsbedingungen. Kein bekanntes Bann-Risiko, aber theoretisch möglich.
@@ -82,9 +105,43 @@ Nach erfolgreichem Patch **direkt** verbinden (auf macOS 26 setzt das System Wer
 3. Mitteilungen erlauben (optional)
 4. Auth-Modus wählen (jedes Mal vs. automatisch)
 
-## Schritt 6 – Loop-Daemon für dauerhafte Funktion (macOS 26 Pflicht!)
+## Quick-Enable Wrapper (für macOS 26.3 — wenn Loop-Daemon broken ist)
 
-Auf macOS 26 setzt das System die Eligibility-Werte nach kurzer Zeit zurück. Dafür gibt's den Loop-Daemon, der die Plist alle 3 Sekunden neu patcht.
+Wenn der Loop-Daemon mit `Operation not permitted` (EPERM) errored, brauchst du den interaktiven Sudo-Workflow:
+
+```bash
+#!/usr/bin/env bash
+# scripts/quick-enable.sh — eine Zeile, immer wieder ausführbar vor jedem Verbindungsversuch
+set -e
+ENABLE_PY="$(dirname "$0")/../iphone-mirroring-eu-enabler/enable.py"
+sudo /usr/bin/python3 "$ENABLE_PY"
+open -a "iPhone Mirroring"
+```
+
+Speichern als `scripts/quick-enable.sh`, ausführbar machen, dann vor jedem Verbindungsversuch:
+
+```bash
+chmod +x scripts/quick-enable.sh
+./scripts/quick-enable.sh
+# → Mac-Passwort eingeben (oder Touch-ID via sudo, siehe `mo touchid enable`)
+# → iPhone Mirroring öffnet sich
+# → SOFORT auf "Verbinden" klicken (Window von wenigen Sekunden!)
+```
+
+Sobald die App den iPhone-Bildschirm zeigt, läuft sie für die Session durch — der Eligibility-Check wird nur beim Connect gemacht, nicht permanent.
+
+**Optional Touch-ID für sudo aktivieren** (damit's wirklich one-tap wird):
+```bash
+sudo sed -i.bak '1i\
+auth       sufficient     pam_tid.so
+' /etc/pam.d/sudo
+```
+
+## Schritt 6 – Loop-Daemon für dauerhafte Funktion (NUR auf macOS 26.1 / 15.x)
+
+> **⚠️ Auf macOS 26.3 NICHT mehr funktional** wegen der prozess-basierten Sandbox-Policy (siehe Status-Sektion oben). Daemon läuft, Log spammt EPERM-Errors. Skip diesen Schritt und nutz stattdessen den Quick-Enable-Wrapper oben.
+
+Auf macOS 26 (≤ 26.1) setzt das System die Eligibility-Werte nach kurzer Zeit zurück. Dafür gibt's den Loop-Daemon, der die Plist alle 3 Sekunden neu patcht.
 
 ```bash
 git clone https://github.com/Pauli1Go/iphone-mirroring-eu-enabler-loop.git
@@ -129,8 +186,9 @@ sudo rm /usr/local/bin/iphone-mirroring-eu-update-plist.py
 |---|---|
 | "iPhone Mirroring not available in your country" | iPhone-App-Store-ID prüfen (muss US sein), Skript nochmal laufen lassen, **direkt** danach verbinden |
 | "Permission denied" beim Skript | Full Disk Access für Terminal nicht aktiv → Schritt 3 |
-| Skript läuft, aber Werte werden zurückgesetzt | Loop-Daemon installieren → Schritt 6 |
-| Verbindung bricht nach 1–2 Min ab | Loop-Daemon nötig → Schritt 6 |
+| Skript läuft, aber Werte werden zurückgesetzt | macOS 26.1 / 15.x: Loop-Daemon → Schritt 6 · macOS 26.2+: Quick-Enable Wrapper |
+| Verbindung bricht nach 1–2 Min ab | Loop-Daemon nötig (auf 26.1) — auf 26.3 nicht möglich, neu Quick-Enable + reconnect |
+| Daemon-Log spammt `Operation not permitted` | macOS 26.2+: bypass via Daemon ist tot, Quick-Enable Wrapper nutzen |
 | iPhone meldet "iCloud erforderlich" | iCloud-Account am iPhone (oben in Einstellungen) muss derselbe sein wie am Mac |
 | App Store am iPhone zeigt EU-Apps | Abmeldung war nicht vollständig → Schritt 2 wiederholen |
 
